@@ -1,8 +1,8 @@
 /*
  * Fecha: 03/12/2026
- * Autores: Marquez Carrillo, Javier Alejandro (C.I. 33.410.609)
- *          Moreno Sanchez, Luzclaire (C.I. 32.408.642)
- * Asunto: Proyecto de Archivos Binarios y Texto - Programa Principal FlashEnvios
+ * Autores: Marquez Carrillo Javier Alejandro C.I. 33.410.609
+ *          Moreno Sanchez Luzclaire C.I. 32.408.642
+ * Asunto: Proyecto de Archivos Binarios y Texto -  FlashEnvios
  */
 
 #include <iostream>
