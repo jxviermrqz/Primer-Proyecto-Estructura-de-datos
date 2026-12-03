@@ -1,10 +1,3 @@
-/*
- * Fecha: 03/12/2026
- * Autores: Marquez Carrillo Javier Alejandro C.I. 33.410.609
- *          Moreno Sanchez Luzclaire C.I. 32.408.642
- * Asunto: Proyecto de Archivos Binarios y Texto -  FlashEnvios
- */
-
 #include <iostream>
 #include <limits>
 #include <fstream>
@@ -15,6 +8,9 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include "clases_binario.h"
 
 // ============================================================================
@@ -29,12 +25,74 @@ const char* RUTA_LOG_CSV      = "operaciones_flash_envios.csv";
 const char* RUTA_CIERRE_TXT   = "reporte_cierre_jornada.txt";
 
 // ============================================================================
-// PARTE 2: UTILIDADES DE ENTRADA, FECHA, LOG CSV Y CODIGO DE RASTREO
+// PARTE 2: ENFOQUE HIBRIDO DE CONSOLA (gotoxy + limpiarPantalla)
+// ============================================================================
+
+// Posiciona el cursor en (x, y) en consola (Windows API con respaldo ANSI)
+void gotoxy(int x, int y) {
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+#if defined(_WIN32)
+    COORD coord;
+    coord.X = static_cast<SHORT>(x);
+    coord.Y = static_cast<SHORT>(y);
+    SetConsoleCursorPosition(GetStdHandle(STD_OUTPUT_HANDLE), coord);
+#else
+    std::cout << "\033[" << (y + 1) << ";" << (x + 1) << "H";
+#endif
+}
+
+// Limpia la pantalla para redibujar encima o iniciar flujos secuenciales sin cortes
+void limpiarPantalla() {
+#if defined(_WIN32)
+    std::system("cls");
+#else
+    std::cout << "\033[2J\033[H";
+#endif
+}
+
+// Imprime una linea centrada horizontalmente alrededor de una columna base
+void imprimirCentrado(int y, const char* texto, int anchoConsola = 80) {
+    int len = static_cast<int>(std::strlen(texto));
+    int x = (anchoConsola - len) / 2;
+    if (x < 2) x = 2;
+    gotoxy(x, y);
+    std::cout << texto;
+}
+
+// Dibuja un recuadro tipo "mini pantalla" para menus y avisos compactos
+void dibujarRecuadro(int x, int y, int ancho, int alto) {
+    if (ancho < 4 || alto < 3) return;
+    gotoxy(x, y);
+    std::cout << "+";
+    for (int i = 1; i < ancho - 1; ++i) std::cout << "-";
+    std::cout << "+";
+
+    for (int fila = 1; fila < alto - 1; ++fila) {
+        gotoxy(x, y + fila);
+        std::cout << "|";
+        gotoxy(x + ancho - 1, y + fila);
+        std::cout << "|";
+    }
+
+    gotoxy(x, y + alto - 1);
+    std::cout << "+";
+    for (int i = 1; i < ancho - 1; ++i) std::cout << "-";
+    std::cout << "+";
+}
+
+// ============================================================================
+// PARTE 3: UTILIDADES DE ENTRADA, FECHA, LOG CSV Y CODIGO DE RASTREO
 // ============================================================================
 
 void limpiarEntrada() {
     std::cin.clear();
     std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+}
+
+void pausarConsola() {
+    std::cout << "\nPresione Enter para continuar...";
+    std::cin.get();
 }
 
 int pedirEntero(const char* msg) {
@@ -72,6 +130,49 @@ void pedirTexto(const char* msg, char* destino, size_t tam) {
             limpiarEntrada();
         }
         std::cout << "Este campo no puede quedar vacio.\n";
+    }
+}
+
+// Permite conservar el valor actual si el usuario presiona Enter sin escribir nada
+void pedirTextoOpcional(const char* msg, const char* valorActual, char* destino, size_t tam) {
+    char linea[256];
+    while (true) {
+        std::cout << msg << " [actual: " << valorActual << " | Enter para conservar]: ";
+        if (std::cin.getline(linea, sizeof(linea))) {
+            if (linea[0] == '\0') {
+                Validaciones::copiarTexto(destino, valorActual, tam);
+                return;
+            }
+            if (!Validaciones::esVacioOSoloEspacios(linea)) {
+                Validaciones::copiarTexto(destino, linea, tam);
+                return;
+            }
+        } else {
+            limpiarEntrada();
+        }
+        std::cout << "Entrada no valida. Escribe un nuevo valor o presiona Enter para conservar.\n";
+    }
+}
+
+// Permite conservar el monto actual si el usuario presiona Enter o introduce un valor negativo
+double pedirMontoOpcional(const char* msg, double valorActual) {
+    char linea[64];
+    while (true) {
+        std::cout << msg << " [actual: " << valorActual << " | Enter o -1 para conservar]: ";
+        if (std::cin.getline(linea, sizeof(linea))) {
+            if (linea[0] == '\0' || Validaciones::esVacioOSoloEspacios(linea)) {
+                return valorActual;
+            }
+            char* fin = nullptr;
+            double val = std::strtod(linea, &fin);
+            if (fin != linea && *fin == '\0') {
+                if (val < 0.0) return valorActual;
+                return val;
+            }
+        } else {
+            limpiarEntrada();
+        }
+        std::cout << "Monto invalido. Ingresa un numero >= 0 o presiona Enter para conservar.\n";
     }
 }
 
@@ -190,29 +291,37 @@ void generarCodigoRastreo(const char* cedula, char* salida, size_t tamSalida) {
 }
 
 // ============================================================================
-// PARTE 3: GESTION DE REGISTROS MAESTROS (FUNCIONALIDADES 1 A 4 EN .dat)
+// PARTE 4: GESTION DE REGISTROS MAESTROS (FUNCIONALIDADES 1 A 4 EN .dat)
 // ============================================================================
 
 void verProporcion() {
+    limpiarPantalla();
+    dibujarRecuadro(14, 2, 52, 11);
     int c = 0, r = 0, s = 0;
     bool cumple = validarProporcion(RUTA_CLIENTES, RUTA_REPARTIDORES, RUTA_SUCURSALES, c, r, s);
 
-    std::cout << "\n--- Proporcion de registros activos ---\n";
-    std::cout << "Clientes:     " << c << "\n";
-    std::cout << "Repartidores: " << r << "\n";
-    std::cout << "Sucursales:   " << s << "\n";
+    imprimirCentrado(3, "--- PROPORCION DE REGISTROS ACTIVOS ---");
+    gotoxy(20, 5); std::cout << "Clientes:     " << c;
+    gotoxy(20, 6); std::cout << "Repartidores: " << r;
+    gotoxy(20, 7); std::cout << "Sucursales:   " << s;
 
+    int linea = 9;
+    gotoxy(20, linea++);
     if (cumple) {
-        std::cout << "Estado: OK (clientes > repartidores > sucursales).\n";
+        std::cout << "Estado: OK (clientes > repartidores > sucursales).";
     } else {
-        std::cout << "Estado: NO CUMPLE aun.\n";
+        std::cout << "Estado: NO CUMPLE aun.";
         if (r <= s) {
-            std::cout << "-> Agrega al menos " << (s - r + 1) << " repartidor(es) mas.\n";
+            gotoxy(20, linea++);
+            std::cout << "-> Agrega al menos " << (s - r + 1) << " repartidor(es) mas.";
         }
         if (c <= r) {
-            std::cout << "-> Agrega al menos " << (r - c + 1) << " cliente(s) mas.\n";
+            gotoxy(20, linea++);
+            std::cout << "-> Agrega al menos " << (r - c + 1) << " cliente(s) mas.";
         }
     }
+    gotoxy(4, 15);
+    pausarConsola();
 }
 
 void mostrarCliente(const Cliente& c) {
@@ -221,10 +330,15 @@ void mostrarCliente(const Cliente& c) {
 }
 
 void agregarCliente() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== AGREGAR CLIENTE ===");
+    gotoxy(6, 4);
+
     Cliente c;
     int id = pedirEntero("ID: ");
     if (!c.setId(id) || existeId<Cliente>(RUTA_CLIENTES, id)) {
         std::cout << "ID invalido o ya registrado.\n";
+        pausarConsola();
         return;
     }
 
@@ -232,34 +346,41 @@ void agregarCliente() {
     pedirTexto("Cedula (ej. V-12345678): ", buf, sizeof(buf));
     if (!c.setCedula(buf) || existeCedula<Cliente>(RUTA_CLIENTES, c.getCedula())) {
         std::cout << "Cedula invalida o duplicada.\n";
+        pausarConsola();
         return;
     }
 
     pedirTexto("Nombre: ", buf, sizeof(buf));
     if (!c.setNombre(buf)) {
         std::cout << "Nombre invalido (no debe contener numeros).\n";
+        pausarConsola();
         return;
     }
 
     pedirTexto("Telefono: ", buf, sizeof(buf));
     if (!c.setTelefono(buf)) {
         std::cout << "Telefono invalido (solo digitos).\n";
+        pausarConsola();
         return;
     }
 
     pedirTexto("Direccion principal: ", buf, sizeof(buf));
     if (!c.setDireccion(buf)) {
         std::cout << "Direccion invalida.\n";
+        pausarConsola();
         return;
     }
 
     std::cout << (guardarRegistro(RUTA_CLIENTES, c) ? "Cliente guardado.\n" : "Error al guardar.\n");
+    pausarConsola();
 }
 
 void listarClientes() {
+    limpiarPantalla();
     std::ifstream f(RUTA_CLIENTES, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Sin registros de clientes.\n";
+        pausarConsola();
         return;
     }
     Cliente c;
@@ -272,14 +393,17 @@ void listarClientes() {
         }
     }
     if (!alguno) std::cout << "No hay clientes activos.\n";
+    pausarConsola();
 }
 
 void consultarCliente() {
+    limpiarPantalla();
     std::cout << "1. Buscar por ID\n2. Buscar por Cedula\n";
     int op = pedirEntero("Opcion: ");
     std::ifstream f(RUTA_CLIENTES, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Sin registros de clientes.\n";
+        pausarConsola();
         return;
     }
 
@@ -306,60 +430,107 @@ void consultarCliente() {
         }
     } else {
         std::cout << "Opcion invalida.\n";
+        pausarConsola();
         return;
     }
 
     if (!encontrado) std::cout << "Cliente no encontrado.\n";
+    pausarConsola();
 }
 
+// Edicion campo por campo conservando valores actuales al presionar Enter
 void modificarCliente() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== MODIFICAR CLIENTE (CAMPO POR CAMPO) ===");
+    gotoxy(6, 4);
+
     int id = pedirEntero("ID del cliente a modificar: ");
     int idx = buscarIndicePorId<Cliente>(RUTA_CLIENTES, id);
     if (idx < 0) {
         std::cout << "Cliente no encontrado.\n";
+        pausarConsola();
         return;
     }
 
     Cliente c;
     if (!leerEnIndice(RUTA_CLIENTES, idx, c) || c.getId() != id) return;
 
-    char buf[120];
-    pedirTexto("Nueva cedula: ", buf, sizeof(buf));
-    if (!c.setCedula(buf) || existeCedula<Cliente>(RUTA_CLIENTES, c.getCedula(), id)) {
-        std::cout << "Cedula invalida o ya usada por otro cliente.\n";
-        return;
-    }
+    int campo = -1;
+    do {
+        limpiarPantalla();
+        imprimirCentrado(2, "=== EDITAR CAMPOS DEL CLIENTE ===");
+        gotoxy(6, 4);
+        mostrarCliente(c);
+        std::cout << "\n1. Cedula\n2. Nombre\n3. Telefono\n4. Direccion principal\n0. Guardar y salir\n";
+        campo = pedirEntero("Seleccione campo a editar: ");
 
-    pedirTexto("Nuevo nombre: ", buf, sizeof(buf));
-    if (!c.setNombre(buf)) {
-        std::cout << "Nombre invalido.\n";
-        return;
-    }
-
-    pedirTexto("Nuevo telefono: ", buf, sizeof(buf));
-    if (!c.setTelefono(buf)) {
-        std::cout << "Telefono invalido.\n";
-        return;
-    }
-
-    pedirTexto("Nueva direccion: ", buf, sizeof(buf));
-    if (!c.setDireccion(buf)) {
-        std::cout << "Direccion invalida.\n";
-        return;
-    }
+        char buf[120];
+        switch (campo) {
+            case 1: {
+                pedirTextoOpcional("Nueva cedula", c.getCedula(), buf, sizeof(buf));
+                if (!c.setCedula(buf) || existeCedula<Cliente>(RUTA_CLIENTES, c.getCedula(), id)) {
+                    std::cout << "Cedula invalida o ya usada por otro cliente.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 2: {
+                pedirTextoOpcional("Nuevo nombre", c.getNombre(), buf, sizeof(buf));
+                if (!c.setNombre(buf)) {
+                    std::cout << "Nombre invalido.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 3: {
+                pedirTextoOpcional("Nuevo telefono", c.getTelefono(), buf, sizeof(buf));
+                if (!c.setTelefono(buf)) {
+                    std::cout << "Telefono invalido.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 4: {
+                pedirTextoOpcional("Nueva direccion", c.getDireccion(), buf, sizeof(buf));
+                if (!c.setDireccion(buf)) {
+                    std::cout << "Direccion invalida.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 0: break;
+            default:
+                std::cout << "Opcion invalida.\n";
+                pausarConsola();
+                break;
+        }
+    } while (campo != 0);
 
     std::cout << (escribirEnIndice(RUTA_CLIENTES, idx, c) ? "Cliente actualizado.\n" : "Error al actualizar.\n");
+    pausarConsola();
 }
 
 void eliminarCliente() {
+    limpiarPantalla();
     int id = pedirEntero("ID del cliente a eliminar: ");
     std::cout << (eliminarPorId<Cliente>(RUTA_CLIENTES, id) ? "Cliente eliminado.\n" : "No se encontro el ID.\n");
+    pausarConsola();
 }
 
+// Menu centrado con recuadro y gotoxy
 void menuClientes() {
     int op = -1;
     do {
-        std::cout << "\n--- Gestion de Clientes ---\n1. Agregar\n2. Listar todos\n3. Consultar por ID/Cedula\n4. Modificar\n5. Eliminar\n0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(18, 2, 44, 12);
+        imprimirCentrado(3, "--- GESTION DE CLIENTES ---");
+        gotoxy(24, 5);  std::cout << "1. Agregar";
+        gotoxy(24, 6);  std::cout << "2. Listar todos";
+        gotoxy(24, 7);  std::cout << "3. Consultar por ID/Cedula";
+        gotoxy(24, 8);  std::cout << "4. Modificar";
+        gotoxy(24, 9);  std::cout << "5. Eliminar";
+        gotoxy(24, 10); std::cout << "0. Volver";
+        gotoxy(24, 12);
         op = pedirEntero("Opcion: ");
         switch (op) {
             case 1: agregarCliente(); break;
@@ -368,7 +539,7 @@ void menuClientes() {
             case 4: modificarCliente(); break;
             case 5: eliminarCliente(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
@@ -383,10 +554,15 @@ void mostrarRepartidor(const Repartidor& r) {
 }
 
 void agregarRepartidor() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== AGREGAR REPARTIDOR ===");
+    gotoxy(6, 4);
+
     Repartidor r;
     int id = pedirEntero("ID: ");
     if (!r.setId(id) || existeId<Repartidor>(RUTA_REPARTIDORES, id)) {
         std::cout << "ID invalido o duplicado.\n";
+        pausarConsola();
         return;
     }
 
@@ -394,28 +570,34 @@ void agregarRepartidor() {
     pedirTexto("Cedula: ", buf, sizeof(buf));
     if (!r.setCedula(buf) || existeCedula<Repartidor>(RUTA_REPARTIDORES, r.getCedula())) {
         std::cout << "Cedula invalida o duplicada.\n";
+        pausarConsola();
         return;
     }
 
     pedirTexto("Nombre: ", buf, sizeof(buf));
     if (!r.setNombre(buf)) {
         std::cout << "Nombre invalido.\n";
+        pausarConsola();
         return;
     }
 
     pedirTexto("Placa de la moto: ", buf, sizeof(buf));
     if (!r.setPlaca(buf)) {
         std::cout << "Placa invalida (4 a 15 caracteres alfanumericos).\n";
+        pausarConsola();
         return;
     }
 
     std::cout << (guardarRegistro(RUTA_REPARTIDORES, r) ? "Repartidor guardado.\n" : "Error al guardar.\n");
+    pausarConsola();
 }
 
 void listarRepartidores() {
+    limpiarPantalla();
     std::ifstream f(RUTA_REPARTIDORES, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Sin registros de repartidores.\n";
+        pausarConsola();
         return;
     }
     Repartidor r;
@@ -428,9 +610,11 @@ void listarRepartidores() {
         }
     }
     if (!alguno) std::cout << "No hay repartidores activos.\n";
+    pausarConsola();
 }
 
 void consultarRepartidor() {
+    limpiarPantalla();
     int id = pedirEntero("ID del repartidor: ");
     int idx = buscarIndicePorId<Repartidor>(RUTA_REPARTIDORES, id);
     Repartidor r;
@@ -439,50 +623,94 @@ void consultarRepartidor() {
     } else {
         std::cout << "Repartidor no encontrado.\n";
     }
+    pausarConsola();
 }
 
+// Edicion campo por campo conservando valores actuales al presionar Enter
 void modificarRepartidor() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== MODIFICAR REPARTIDOR (CAMPO POR CAMPO) ===");
+    gotoxy(6, 4);
+
     int id = pedirEntero("ID del repartidor a modificar: ");
     int idx = buscarIndicePorId<Repartidor>(RUTA_REPARTIDORES, id);
     if (idx < 0) {
         std::cout << "Repartidor no encontrado.\n";
+        pausarConsola();
         return;
     }
 
     Repartidor r;
     if (!leerEnIndice(RUTA_REPARTIDORES, idx, r) || r.getId() != id) return;
 
-    char buf[80];
-    pedirTexto("Nueva cedula: ", buf, sizeof(buf));
-    if (!r.setCedula(buf) || existeCedula<Repartidor>(RUTA_REPARTIDORES, r.getCedula(), id)) {
-        std::cout << "Cedula invalida o duplicada.\n";
-        return;
-    }
+    int campo = -1;
+    do {
+        limpiarPantalla();
+        imprimirCentrado(2, "=== EDITAR CAMPOS DEL REPARTIDOR ===");
+        gotoxy(6, 4);
+        mostrarRepartidor(r);
+        std::cout << "\n1. Cedula\n2. Nombre\n3. Placa de la moto\n0. Guardar y salir\n";
+        campo = pedirEntero("Seleccione campo a editar: ");
 
-    pedirTexto("Nuevo nombre: ", buf, sizeof(buf));
-    if (!r.setNombre(buf)) {
-        std::cout << "Nombre invalido.\n";
-        return;
-    }
-
-    pedirTexto("Nueva placa: ", buf, sizeof(buf));
-    if (!r.setPlaca(buf)) {
-        std::cout << "Placa invalida.\n";
-        return;
-    }
+        char buf[80];
+        switch (campo) {
+            case 1: {
+                pedirTextoOpcional("Nueva cedula", r.getCedula(), buf, sizeof(buf));
+                if (!r.setCedula(buf) || existeCedula<Repartidor>(RUTA_REPARTIDORES, r.getCedula(), id)) {
+                    std::cout << "Cedula invalida o duplicada.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 2: {
+                pedirTextoOpcional("Nuevo nombre", r.getNombre(), buf, sizeof(buf));
+                if (!r.setNombre(buf)) {
+                    std::cout << "Nombre invalido.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 3: {
+                pedirTextoOpcional("Nueva placa", r.getPlaca(), buf, sizeof(buf));
+                if (!r.setPlaca(buf)) {
+                    std::cout << "Placa invalida.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 0: break;
+            default:
+                std::cout << "Opcion invalida.\n";
+                pausarConsola();
+                break;
+        }
+    } while (campo != 0);
 
     std::cout << (escribirEnIndice(RUTA_REPARTIDORES, idx, r) ? "Repartidor actualizado.\n" : "Error al actualizar.\n");
+    pausarConsola();
 }
 
 void eliminarRepartidor() {
+    limpiarPantalla();
     int id = pedirEntero("ID del repartidor a eliminar: ");
     std::cout << (eliminarPorId<Repartidor>(RUTA_REPARTIDORES, id) ? "Repartidor eliminado.\n" : "No se encontro el ID.\n");
+    pausarConsola();
 }
 
+// Menu centrado con recuadro y gotoxy
 void menuRepartidores() {
     int op = -1;
     do {
-        std::cout << "\n--- Gestion de Repartidores ---\n1. Agregar\n2. Listar todos\n3. Consultar por ID\n4. Modificar\n5. Eliminar\n0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(18, 2, 44, 12);
+        imprimirCentrado(3, "--- GESTION DE REPARTIDORES ---");
+        gotoxy(24, 5);  std::cout << "1. Agregar";
+        gotoxy(24, 6);  std::cout << "2. Listar todos";
+        gotoxy(24, 7);  std::cout << "3. Consultar por ID";
+        gotoxy(24, 8);  std::cout << "4. Modificar";
+        gotoxy(24, 9);  std::cout << "5. Eliminar";
+        gotoxy(24, 10); std::cout << "0. Volver";
+        gotoxy(24, 12);
         op = pedirEntero("Opcion: ");
         switch (op) {
             case 1: agregarRepartidor(); break;
@@ -491,7 +719,7 @@ void menuRepartidores() {
             case 4: modificarRepartidor(); break;
             case 5: eliminarRepartidor(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
@@ -503,10 +731,15 @@ void mostrarSucursal(const Sucursal& s) {
 }
 
 void agregarSucursal() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== AGREGAR SUCURSAL / ZONA ===");
+    gotoxy(6, 4);
+
     Sucursal s;
     int id = pedirEntero("ID de sucursal/zona: ");
     if (!s.setId(id) || existeId<Sucursal>(RUTA_SUCURSALES, id)) {
         std::cout << "ID invalido o duplicado.\n";
+        pausarConsola();
         return;
     }
 
@@ -514,22 +747,27 @@ void agregarSucursal() {
     pedirTexto("Nombre de sucursal/zona: ", buf, sizeof(buf));
     if (!s.setNombre(buf)) {
         std::cout << "Nombre invalido.\n";
+        pausarConsola();
         return;
     }
 
     double tarifa = pedirMonto("Tarifa base de envio: ");
     if (!s.setTarifaBase(tarifa)) {
         std::cout << "Tarifa invalida.\n";
+        pausarConsola();
         return;
     }
 
     std::cout << (guardarRegistro(RUTA_SUCURSALES, s) ? "Sucursal guardada.\n" : "Error al guardar.\n");
+    pausarConsola();
 }
 
 void listarSucursales() {
+    limpiarPantalla();
     std::ifstream f(RUTA_SUCURSALES, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Sin registros de sucursales.\n";
+        pausarConsola();
         return;
     }
     Sucursal s;
@@ -542,9 +780,11 @@ void listarSucursales() {
         }
     }
     if (!alguno) std::cout << "No hay sucursales activas.\n";
+    pausarConsola();
 }
 
 void consultarSucursal() {
+    limpiarPantalla();
     int id = pedirEntero("ID de sucursal/zona: ");
     int idx = buscarIndicePorId<Sucursal>(RUTA_SUCURSALES, id);
     Sucursal s;
@@ -553,44 +793,86 @@ void consultarSucursal() {
     } else {
         std::cout << "Sucursal no encontrada.\n";
     }
+    pausarConsola();
 }
 
+// Edicion campo por campo conservando valores actuales al presionar Enter
 void modificarSucursal() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== MODIFICAR SUCURSAL / ZONA (CAMPO POR CAMPO) ===");
+    gotoxy(6, 4);
+
     int id = pedirEntero("ID de sucursal a modificar: ");
     int idx = buscarIndicePorId<Sucursal>(RUTA_SUCURSALES, id);
     if (idx < 0) {
         std::cout << "Sucursal no encontrada.\n";
+        pausarConsola();
         return;
     }
 
     Sucursal s;
     if (!leerEnIndice(RUTA_SUCURSALES, idx, s) || s.getId() != id) return;
 
-    char buf[60];
-    pedirTexto("Nuevo nombre: ", buf, sizeof(buf));
-    if (!s.setNombre(buf)) {
-        std::cout << "Nombre invalido.\n";
-        return;
-    }
+    int campo = -1;
+    do {
+        limpiarPantalla();
+        imprimirCentrado(2, "=== EDITAR CAMPOS DE SUCURSAL / ZONA ===");
+        gotoxy(6, 4);
+        mostrarSucursal(s);
+        std::cout << "\n1. Nombre de sucursal/zona\n2. Tarifa base de envio\n0. Guardar y salir\n";
+        campo = pedirEntero("Seleccione campo a editar: ");
 
-    double tarifa = pedirMonto("Nueva tarifa base: ");
-    if (!s.setTarifaBase(tarifa)) {
-        std::cout << "Tarifa invalida.\n";
-        return;
-    }
+        char buf[60];
+        switch (campo) {
+            case 1: {
+                pedirTextoOpcional("Nuevo nombre", s.getNombre(), buf, sizeof(buf));
+                if (!s.setNombre(buf)) {
+                    std::cout << "Nombre invalido.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 2: {
+                double tarifa = pedirMontoOpcional("Nueva tarifa base", s.getTarifaBase());
+                if (!s.setTarifaBase(tarifa)) {
+                    std::cout << "Tarifa invalida.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 0: break;
+            default:
+                std::cout << "Opcion invalida.\n";
+                pausarConsola();
+                break;
+        }
+    } while (campo != 0);
 
     std::cout << (escribirEnIndice(RUTA_SUCURSALES, idx, s) ? "Sucursal actualizada.\n" : "Error al actualizar.\n");
+    pausarConsola();
 }
 
 void eliminarSucursal() {
+    limpiarPantalla();
     int id = pedirEntero("ID de sucursal a eliminar: ");
     std::cout << (eliminarPorId<Sucursal>(RUTA_SUCURSALES, id) ? "Sucursal eliminada.\n" : "No se encontro el ID.\n");
+    pausarConsola();
 }
 
+// Menu centrado con recuadro y gotoxy
 void menuSucursales() {
     int op = -1;
     do {
-        std::cout << "\n--- Gestion de Sucursales / Zonas ---\n1. Agregar\n2. Listar todas\n3. Consultar por ID\n4. Modificar\n5. Eliminar\n0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(18, 2, 44, 12);
+        imprimirCentrado(3, "--- GESTION DE SUCURSALES / ZONAS ---");
+        gotoxy(24, 5);  std::cout << "1. Agregar";
+        gotoxy(24, 6);  std::cout << "2. Listar todas";
+        gotoxy(24, 7);  std::cout << "3. Consultar por ID";
+        gotoxy(24, 8);  std::cout << "4. Modificar";
+        gotoxy(24, 9);  std::cout << "5. Eliminar";
+        gotoxy(24, 10); std::cout << "0. Volver";
+        gotoxy(24, 12);
         op = pedirEntero("Opcion: ");
         switch (op) {
             case 1: agregarSucursal(); break;
@@ -599,7 +881,7 @@ void menuSucursales() {
             case 4: modificarSucursal(); break;
             case 5: eliminarSucursal(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
@@ -610,10 +892,15 @@ void mostrarTarifa(const TarifaPaquete& t) {
 }
 
 void agregarTarifaPaquete() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== AGREGAR TARIFA DE PAQUETE ===");
+    gotoxy(6, 4);
+
     TarifaPaquete t;
     int id = pedirEntero("ID de categoria/tarifa: ");
     if (!t.setId(id) || existeId<TarifaPaquete>(RUTA_TARIFAS, id)) {
         std::cout << "ID invalido o duplicado.\n";
+        pausarConsola();
         return;
     }
 
@@ -621,22 +908,27 @@ void agregarTarifaPaquete() {
     pedirTexto("Descripcion (ej. Documentos, Paquete Pequeno, Caja Mediana): ", buf, sizeof(buf));
     if (!t.setDescripcion(buf)) {
         std::cout << "Descripcion invalida.\n";
+        pausarConsola();
         return;
     }
 
     double recargo = pedirMonto("Recargo adicional: ");
     if (!t.setRecargoAdicional(recargo)) {
         std::cout << "Recargo invalido.\n";
+        pausarConsola();
         return;
     }
 
     std::cout << (guardarRegistro(RUTA_TARIFAS, t) ? "Tarifa guardada.\n" : "Error al guardar.\n");
+    pausarConsola();
 }
 
 void listarTarifasPaquete() {
+    limpiarPantalla();
     std::ifstream f(RUTA_TARIFAS, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "Sin registros de tarifas de paquete.\n";
+        pausarConsola();
         return;
     }
     TarifaPaquete t;
@@ -649,9 +941,11 @@ void listarTarifasPaquete() {
         }
     }
     if (!alguno) std::cout << "No hay tarifas activas.\n";
+    pausarConsola();
 }
 
 void consultarTarifaPaquete() {
+    limpiarPantalla();
     int id = pedirEntero("ID de categoria/tarifa: ");
     int idx = buscarIndicePorId<TarifaPaquete>(RUTA_TARIFAS, id);
     TarifaPaquete t;
@@ -660,44 +954,86 @@ void consultarTarifaPaquete() {
     } else {
         std::cout << "Tarifa no encontrada.\n";
     }
+    pausarConsola();
 }
 
+// Edicion campo por campo conservando valores actuales al presionar Enter
 void modificarTarifaPaquete() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== MODIFICAR TARIFA DE PAQUETE (CAMPO POR CAMPO) ===");
+    gotoxy(6, 4);
+
     int id = pedirEntero("ID de tarifa a modificar: ");
     int idx = buscarIndicePorId<TarifaPaquete>(RUTA_TARIFAS, id);
     if (idx < 0) {
         std::cout << "Tarifa no encontrada.\n";
+        pausarConsola();
         return;
     }
 
     TarifaPaquete t;
     if (!leerEnIndice(RUTA_TARIFAS, idx, t) || t.getId() != id) return;
 
-    char buf[60];
-    pedirTexto("Nueva descripcion: ", buf, sizeof(buf));
-    if (!t.setDescripcion(buf)) {
-        std::cout << "Descripcion invalida.\n";
-        return;
-    }
+    int campo = -1;
+    do {
+        limpiarPantalla();
+        imprimirCentrado(2, "=== EDITAR CAMPOS DE TARIFA DE PAQUETE ===");
+        gotoxy(6, 4);
+        mostrarTarifa(t);
+        std::cout << "\n1. Descripcion\n2. Recargo adicional\n0. Guardar y salir\n";
+        campo = pedirEntero("Seleccione campo a editar: ");
 
-    double recargo = pedirMonto("Nuevo recargo adicional: ");
-    if (!t.setRecargoAdicional(recargo)) {
-        std::cout << "Recargo invalido.\n";
-        return;
-    }
+        char buf[60];
+        switch (campo) {
+            case 1: {
+                pedirTextoOpcional("Nueva descripcion", t.getDescripcion(), buf, sizeof(buf));
+                if (!t.setDescripcion(buf)) {
+                    std::cout << "Descripcion invalida.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 2: {
+                double recargo = pedirMontoOpcional("Nuevo recargo adicional", t.getRecargoAdicional());
+                if (!t.setRecargoAdicional(recargo)) {
+                    std::cout << "Recargo invalido.\n";
+                    pausarConsola();
+                }
+                break;
+            }
+            case 0: break;
+            default:
+                std::cout << "Opcion invalida.\n";
+                pausarConsola();
+                break;
+        }
+    } while (campo != 0);
 
     std::cout << (escribirEnIndice(RUTA_TARIFAS, idx, t) ? "Tarifa actualizada.\n" : "Error al actualizar.\n");
+    pausarConsola();
 }
 
 void eliminarTarifaPaquete() {
+    limpiarPantalla();
     int id = pedirEntero("ID de tarifa a eliminar: ");
     std::cout << (eliminarPorId<TarifaPaquete>(RUTA_TARIFAS, id) ? "Tarifa eliminada.\n" : "No se encontro el ID.\n");
+    pausarConsola();
 }
 
+// Menu centrado con recuadro y gotoxy
 void menuTarifasPaquete() {
     int op = -1;
     do {
-        std::cout << "\n--- Gestion de Tarifas de Paquete ---\n1. Agregar\n2. Listar todas\n3. Consultar por ID\n4. Modificar\n5. Eliminar\n0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(18, 2, 44, 12);
+        imprimirCentrado(3, "--- GESTION DE TARIFAS DE PAQUETE ---");
+        gotoxy(24, 5);  std::cout << "1. Agregar";
+        gotoxy(24, 6);  std::cout << "2. Listar todas";
+        gotoxy(24, 7);  std::cout << "3. Consultar por ID";
+        gotoxy(24, 8);  std::cout << "4. Modificar";
+        gotoxy(24, 9);  std::cout << "5. Eliminar";
+        gotoxy(24, 10); std::cout << "0. Volver";
+        gotoxy(24, 12);
         op = pedirEntero("Opcion: ");
         switch (op) {
             case 1: agregarTarifaPaquete(); break;
@@ -706,21 +1042,25 @@ void menuTarifasPaquete() {
             case 4: modificarTarifaPaquete(); break;
             case 5: eliminarTarifaPaquete(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
 
+// Submenu de gestion centrado con recuadro y gotoxy
 void submenuGestion() {
     int op = -1;
     do {
-        std::cout << "\n=== GESTION DE REGISTROS (1 - 4) ===\n";
-        std::cout << "1. Gestion de Clientes\n";
-        std::cout << "2. Gestion de Repartidores\n";
-        std::cout << "3. Gestion de Sucursales / Zonas\n";
-        std::cout << "4. Gestion de Tarifas por Peso / Paquete\n";
-        std::cout << "5. Ver proporcion (clientes > repartidores > sucursales)\n";
-        std::cout << "0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(14, 2, 54, 12);
+        imprimirCentrado(3, "=== GESTION DE REGISTROS (1 - 4) ===");
+        gotoxy(18, 5);  std::cout << "1. Gestion de Clientes";
+        gotoxy(18, 6);  std::cout << "2. Gestion de Repartidores";
+        gotoxy(18, 7);  std::cout << "3. Gestion de Sucursales / Zonas";
+        gotoxy(18, 8);  std::cout << "4. Gestion de Tarifas por Peso / Paquete";
+        gotoxy(18, 9);  std::cout << "5. Ver proporcion (clientes > repartidores > sucursales)";
+        gotoxy(18, 10); std::cout << "0. Volver";
+        gotoxy(18, 12);
         op = pedirEntero("Opcion: ");
 
         switch (op) {
@@ -730,18 +1070,22 @@ void submenuGestion() {
             case 4: menuTarifasPaquete(); break;
             case 5: verProporcion(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
 
 // ============================================================================
-// PARTE 4: OPERACIONES DIARIAS (FUNCIONALIDADES 5 A 8)
+// PARTE 5: OPERACIONES DIARIAS (FUNCIONALIDADES 5 A 8)
 // ============================================================================
 
 // Funcionalidad 5 (inicio de dia): distribuye aleatoriamente repartidores activos en zonas
 // y reinicia contadores diarios para la nueva jornada
 void iniciarDiaRepartidores() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== INICIO DE JORNADA - DISTRIBUCION DE REPARTIDORES ===");
+    gotoxy(6, 4);
+
     std::vector<int> idsSucursales;
     {
         std::ifstream fs(RUTA_SUCURSALES, std::ios::binary);
@@ -759,12 +1103,14 @@ void iniciarDiaRepartidores() {
 
     if (idsSucursales.empty()) {
         std::cout << "No hay sucursales activas para distribuir repartidores.\n";
+        pausarConsola();
         return;
     }
 
     std::fstream fr(RUTA_REPARTIDORES, std::ios::binary | std::ios::in | std::ios::out);
     if (!fr.is_open()) {
         std::cout << "No se pudo abrir el archivo de repartidores.\n";
+        pausarConsola();
         return;
     }
 
@@ -797,15 +1143,21 @@ void iniciarDiaRepartidores() {
         registrarEventoCsv("INICIO_DIA", "N/A", "Repartidores distribuidos aleatoriamente y contadores diarios reiniciados");
         std::cout << "Inicio de dia completado. Repartidores distribuidos: " << distribuidos << "\n";
     }
+    pausarConsola();
 }
 
 // Funcionalidad 5 (registro y despacho): calcula costoTotal = tarifaBase(destino) + recargo(categoria)
 // y genera codigo de rastreo unico. Si no hay repartidor disponible en origen, queda En espera.
 void registrarYDespacharEncomienda() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== REGISTRO Y DESPACHO DE ENCOMIENDA ===");
+    gotoxy(6, 4);
+
     char cedulaRemitente[24];
     pedirTexto("Cedula del cliente remitente: ", cedulaRemitente, sizeof(cedulaRemitente));
     if (!existeCedula<Cliente>(RUTA_CLIENTES, cedulaRemitente)) {
         std::cout << "No existe un cliente activo con esa cedula.\n";
+        pausarConsola();
         return;
     }
 
@@ -813,6 +1165,7 @@ void registrarYDespacharEncomienda() {
     pedirTexto("Nombre del destinatario: ", destinatario, sizeof(destinatario));
     if (Validaciones::tieneDigitos(destinatario)) {
         std::cout << "Nombre de destinatario invalido (no debe contener numeros).\n";
+        pausarConsola();
         return;
     }
 
@@ -820,18 +1173,21 @@ void registrarYDespacharEncomienda() {
     int idxOrigen = buscarIndicePorId<Sucursal>(RUTA_SUCURSALES, idOrigen);
     if (idxOrigen < 0) {
         std::cout << "Sucursal de origen no encontrada o inactiva.\n";
+        pausarConsola();
         return;
     }
 
     int idDestino = pedirEntero("ID sucursal/zona de destino: ");
     if (idOrigen == idDestino) {
         std::cout << "Error: la sucursal de origen y destino no pueden ser la misma.\n";
+        pausarConsola();
         return;
     }
 
     int idxDestino = buscarIndicePorId<Sucursal>(RUTA_SUCURSALES, idDestino);
     if (idxDestino < 0) {
         std::cout << "Sucursal de destino no encontrada o inactiva.\n";
+        pausarConsola();
         return;
     }
 
@@ -839,6 +1195,7 @@ void registrarYDespacharEncomienda() {
     int idxTarifa = buscarIndicePorId<TarifaPaquete>(RUTA_TARIFAS, idTarifa);
     if (idxTarifa < 0) {
         std::cout << "Categoria / tarifa no encontrada o inactiva.\n";
+        pausarConsola();
         return;
     }
 
@@ -846,6 +1203,7 @@ void registrarYDespacharEncomienda() {
     TarifaPaquete tarifa;
     if (!leerEnIndice(RUTA_SUCURSALES, idxDestino, sucDestino) || !leerEnIndice(RUTA_TARIFAS, idxTarifa, tarifa)) {
         std::cout << "Error al leer datos de destino o tarifa.\n";
+        pausarConsola();
         return;
     }
 
@@ -872,13 +1230,13 @@ void registrarYDespacharEncomienda() {
 
     if (!guardarRegistro(RUTA_ENCOMIENDAS, enc)) {
         std::cout << "Error al guardar la encomienda.\n";
+        pausarConsola();
         return;
     }
 
     std::cout << "\nEncomienda registrada. Codigo de rastreo: " << codigo
               << " | Costo total: " << costoTotal << "\n";
 
-    // Verifica si existen repartidores disponibles en la sucursal de origen
     bool hayDisponibleEnOrigen = false;
     {
         std::ifstream fr(RUTA_REPARTIDORES, std::ios::binary);
@@ -900,16 +1258,22 @@ void registrarYDespacharEncomienda() {
                   << "Use la opcion 'Asignar repartidor a encomienda' para seleccionarlo.\n";
         registrarEventoCsv("REGISTRO_ENCOMIENDA", codigo, "Encomienda registrada y lista para asignacion de repartidor");
     }
+    pausarConsola();
 }
 
 // Funcionalidad 6: el usuario ve repartidores disponibles en la zona de origen (nombre, placa, calificacion)
 // y elige manualmente a cual asignar el paquete
 void asignarRepartidorManual() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== ASIGNACION DE REPARTIDOR ===");
+    gotoxy(6, 4);
+
     std::vector<int> indicesEnEspera;
     {
         std::ifstream fe(RUTA_ENCOMIENDAS, std::ios::binary);
         if (!fe.is_open()) {
             std::cout << "No hay encomiendas registradas.\n";
+            pausarConsola();
             return;
         }
         Encomienda enc;
@@ -924,6 +1288,7 @@ void asignarRepartidorManual() {
 
     if (indicesEnEspera.empty()) {
         std::cout << "No hay encomiendas en estado 'En espera' para asignar.\n";
+        pausarConsola();
         return;
     }
 
@@ -942,6 +1307,7 @@ void asignarRepartidorManual() {
     if (selEnc == 0) return;
     if (selEnc < 1 || static_cast<size_t>(selEnc) > indicesEnEspera.size()) {
         std::cout << "Seleccion invalida.\n";
+        pausarConsola();
         return;
     }
 
@@ -954,6 +1320,7 @@ void asignarRepartidorManual() {
         std::ifstream fr(RUTA_REPARTIDORES, std::ios::binary);
         if (!fr.is_open()) {
             std::cout << "No hay repartidores registrados.\n";
+            pausarConsola();
             return;
         }
         Repartidor r;
@@ -970,6 +1337,7 @@ void asignarRepartidorManual() {
         std::cout << "Despacho inmediato negado: no hay repartidores disponibles en la sucursal de origen (ID "
                   << enc.getSucursalOrigenId() << "). La encomienda permanece 'En espera'; reintente mas tarde.\n";
         registrarEventoCsv("ASIGNACION_NEGADA", enc.getCodigoRastreo(), "Sin repartidor disponible en sucursal origen");
+        pausarConsola();
         return;
     }
 
@@ -988,6 +1356,7 @@ void asignarRepartidorManual() {
     if (selRep == 0) return;
     if (selRep < 1 || static_cast<size_t>(selRep) > indicesCandidatos.size()) {
         std::cout << "Seleccion de repartidor invalida.\n";
+        pausarConsola();
         return;
     }
 
@@ -1009,17 +1378,38 @@ void asignarRepartidorManual() {
     std::snprintf(detalle, sizeof(detalle), "Asignada a repartidor ID %d (%s, Placa %s)",
                   rep.getId(), rep.getNombre(), rep.getPlaca());
     registrarEventoCsv("ASIGNACION", enc.getCodigoRastreo(), detalle);
+    pausarConsola();
+}
+
+// Cuenta encomiendas activas que siguen en estado "En espera"
+int contarEncomiendasEnEspera() {
+    std::ifstream fe(RUTA_ENCOMIENDAS, std::ios::binary);
+    if (!fe.is_open()) return 0;
+
+    Encomienda enc;
+    int total = 0;
+    while (fe.read(reinterpret_cast<char*>(&enc), sizeof(Encomienda))) {
+        if (enc.estaActivo() && std::strcmp(enc.getEstado(), "En espera") == 0) {
+            ++total;
+        }
+    }
+    return total;
 }
 
 // Funcionalidad 7: cambia de En transito a Entregado o Devuelto, mueve repartidor a destino
-// y lo vuelve a marcar Disponible
+// y lo vuelve a marcar Disponible (sin asignar en cascada, pero avisando si hay paquetes En espera)
 void actualizarEstadoEncomienda() {
+    limpiarPantalla();
+    imprimirCentrado(2, "=== ACTUALIZACION DE ESTADO / ENTREGA ===");
+    gotoxy(6, 4);
+
     char codigo[24];
     pedirTexto("Ingrese el codigo de rastreo: ", codigo, sizeof(codigo));
 
     std::fstream fe(RUTA_ENCOMIENDAS, std::ios::binary | std::ios::in | std::ios::out);
     if (!fe.is_open()) {
         std::cout << "No hay encomiendas registradas.\n";
+        pausarConsola();
         return;
     }
 
@@ -1037,12 +1427,14 @@ void actualizarEstadoEncomienda() {
 
     if (idxEnc < 0) {
         std::cout << "No se encontro ninguna encomienda con ese codigo.\n";
+        pausarConsola();
         return;
     }
 
     if (std::strcmp(enc.getEstado(), "En transito") != 0) {
         std::cout << "La encomienda esta en estado '" << enc.getEstado()
                   << "' y no se encuentra En transito.\n";
+        pausarConsola();
         return;
     }
 
@@ -1053,6 +1445,7 @@ void actualizarEstadoEncomienda() {
 
     if (decision != 1 && decision != 2) {
         std::cout << "Opcion invalida.\n";
+        pausarConsola();
         return;
     }
 
@@ -1093,7 +1486,14 @@ void actualizarEstadoEncomienda() {
     std::cout << "Estado actualizado a: " << enc.getEstado()
               << ". Repartidor habilitado nuevamente en sucursal destino ID " << enc.getSucursalDestinoId() << ".\n";
 
+    int pendientesEspera = contarEncomiendasEnEspera();
+    if (pendientesEspera > 0) {
+        std::cout << "Aviso: existen " << pendientesEspera
+                  << " encomienda(s) en estado 'En espera' pendientes de asignar en Asignacion de Repartidor.\n";
+    }
+
     registrarEventoCsv(decision == 1 ? "ENTREGADO" : "DEVUELTO", enc.getCodigoRastreo(), enc.getDestinatario());
+    pausarConsola();
 }
 
 void consultarYMostrarEncomienda(const Encomienda& enc) {
@@ -1110,9 +1510,11 @@ void consultarYMostrarEncomienda(const Encomienda& enc) {
 
 // Funcionalidad 8: consulta por codigo de rastreo o cedula del cliente y muestra historial en CSV + estado actual
 void consultarRastreo() {
-    std::cout << "\n--- Consulta y Rastreo de Encomiendas ---\n";
-    std::cout << "1. Buscar por codigo de rastreo\n";
-    std::cout << "2. Buscar por cedula del cliente\n";
+    limpiarPantalla();
+    imprimirCentrado(2, "=== CONSULTA Y RASTREO DE ENCOMIENDAS ===");
+    gotoxy(6, 4);
+
+    std::cout << "1. Buscar por codigo de rastreo\n2. Buscar por cedula del cliente\n";
     int op = pedirEntero("Opcion: ");
 
     char criterio[80];
@@ -1122,12 +1524,14 @@ void consultarRastreo() {
         pedirTexto("Cedula del cliente: ", criterio, sizeof(criterio));
     } else {
         std::cout << "Opcion invalida.\n";
+        pausarConsola();
         return;
     }
 
     std::ifstream f(RUTA_ENCOMIENDAS, std::ios::binary);
     if (!f.is_open()) {
         std::cout << "No hay encomiendas registradas.\n";
+        pausarConsola();
         return;
     }
 
@@ -1149,10 +1553,10 @@ void consultarRastreo() {
 
     if (!encontrada) {
         std::cout << "No se encontraron encomiendas con ese criterio.\n";
+        pausarConsola();
         return;
     }
 
-    // Muestra historial de eventos registrado en el archivo log CSV para los codigos encontrados
     std::ifstream log(RUTA_LOG_CSV);
     if (log.is_open()) {
         std::string linea;
@@ -1175,27 +1579,38 @@ void consultarRastreo() {
             }
         }
     }
+    pausarConsola();
 }
 
+// Submenu de operaciones diarias centrado con recuadro y gotoxy
 void menuOperacionesDiarias() {
     int c = 0, r = 0, s = 0;
     if (!validarProporcion(RUTA_CLIENTES, RUTA_REPARTIDORES, RUTA_SUCURSALES, c, r, s)) {
-        std::cout << "\n[Acceso denegado a Operaciones Diarias]\n";
+        limpiarPantalla();
+        dibujarRecuadro(10, 2, 62, 8);
+        imprimirCentrado(3, "[ACCESO DENEGADO A OPERACIONES DIARIAS]");
+        gotoxy(14, 5);
         std::cout << "Debe cumplirse la proporcion: Clientes (" << c << ") > Repartidores (" << r
-                  << ") > Sucursales (" << s << ").\n";
-        std::cout << "Registre mas clientes/repartidores o ajuste sucursales en Gestion de Registros.\n";
+                  << ") > Sucursales (" << s << ").";
+        gotoxy(14, 6);
+        std::cout << "Ajuste los registros en Gestion de Registros.";
+        gotoxy(14, 8);
+        pausarConsola();
         return;
     }
 
     int op = -1;
     do {
-        std::cout << "\n=== OPERACIONES DIARIAS (5 - 8) ===\n";
-        std::cout << "1. Comenzar el dia (distribuir repartidores al azar)\n";
-        std::cout << "2. Registrar y despachar encomienda (Funcionalidad 5)\n";
-        std::cout << "3. Asignar repartidor a encomienda en espera (Funcionalidad 6)\n";
-        std::cout << "4. Actualizar estado / entrega de paquete (Funcionalidad 7)\n";
-        std::cout << "5. Consulta y rastreo de encomiendas (Funcionalidad 8)\n";
-        std::cout << "0. Volver\n";
+        limpiarPantalla();
+        dibujarRecuadro(12, 2, 58, 12);
+        imprimirCentrado(3, "=== OPERACIONES DIARIAS (5 - 8) ===");
+        gotoxy(16, 5);  std::cout << "1. Comenzar el dia (distribuir repartidores al azar)";
+        gotoxy(16, 6);  std::cout << "2. Registrar y despachar encomienda (Funcionalidad 5)";
+        gotoxy(16, 7);  std::cout << "3. Asignar repartidor a encomienda en espera (Funcionalidad 6)";
+        gotoxy(16, 8);  std::cout << "4. Actualizar estado / entrega de paquete (Funcionalidad 7)";
+        gotoxy(16, 9);  std::cout << "5. Consulta y rastreo de encomiendas (Funcionalidad 8)";
+        gotoxy(16, 10); std::cout << "0. Volver";
+        gotoxy(16, 12);
         op = pedirEntero("Opcion: ");
 
         switch (op) {
@@ -1205,13 +1620,13 @@ void menuOperacionesDiarias() {
             case 4: actualizarEstadoEncomienda(); break;
             case 5: consultarRastreo(); break;
             case 0: break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 }
 
 // ============================================================================
-// PARTE 5: CIERRE DE JORNADA (.txt) Y FUNCION PRINCIPAL (main)
+// PARTE 6: CIERRE DE JORNADA (.txt) Y FUNCION PRINCIPAL (main)
 // ============================================================================
 
 struct ResumenRepartidor {
@@ -1221,6 +1636,7 @@ struct ResumenRepartidor {
 };
 
 void generarYMostrarReporteCierre() {
+    limpiarPantalla();
     char fechaHoy[12];
     obtenerFechaActual(fechaHoy, sizeof(fechaHoy));
 
@@ -1346,24 +1762,28 @@ void generarYMostrarReporteCierre() {
     registrarEventoCsv("CIERRE_JORNADA", "N/A", "Reporte de cierre generado");
 }
 
+// Menu principal centrado con recuadro y gotoxy
 int main() {
     std::srand(static_cast<unsigned int>(std::time(nullptr)));
 
     int op = -1;
     do {
-        std::cout << "\n==============================\n";
-        std::cout << "        FLASHENVIOS\n";
-        std::cout << "==============================\n";
-        std::cout << "1. Gestion de registros (1 - 4)\n";
-        std::cout << "2. Operaciones diarias (5 - 8)\n";
-        std::cout << "0. Finalizar dia y generar reporte\n";
+        limpiarPantalla();
+        dibujarRecuadro(16, 2, 48, 12);
+        imprimirCentrado(3, "==============================");
+        imprimirCentrado(4, "         FLASHENVIOS");
+        imprimirCentrado(5, "==============================");
+        gotoxy(22, 7);  std::cout << "1. Gestion de registros (1 - 4)";
+        gotoxy(22, 8);  std::cout << "2. Operaciones diarias (5 - 8)";
+        gotoxy(22, 9);  std::cout << "0. Finalizar dia y generar reporte";
+        gotoxy(22, 11);
         op = pedirEntero("Opcion: ");
 
         switch (op) {
             case 1: submenuGestion(); break;
             case 2: menuOperacionesDiarias(); break;
             case 0: generarYMostrarReporteCierre(); break;
-            default: std::cout << "Opcion invalida.\n"; break;
+            default: std::cout << "Opcion invalida.\n"; pausarConsola(); break;
         }
     } while (op != 0);
 
