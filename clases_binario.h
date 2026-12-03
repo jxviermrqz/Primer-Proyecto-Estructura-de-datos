@@ -7,6 +7,7 @@
 
 #pragma once
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 
@@ -79,8 +80,9 @@ namespace Validaciones {
         return digitos >= 6 && digitos <= 10;
     }
 
+    // Acepta importes finitos y no negativos; evita NaN e infinito en los .dat.
     inline bool montoValido(double monto) {
-        return monto >= 0.0;
+        return std::isfinite(monto) && monto >= 0.0;
     }
 
     inline bool idValido(int id) {
@@ -213,7 +215,7 @@ public:
     }
 
     bool agregarCalificacion(double puntos) {
-        if (puntos < 1.0 || puntos > 5.0) return false;
+        if (!std::isfinite(puntos) || puntos < 1.0 || puntos > 5.0) return false;
         sumaCalificaciones += puntos;
         totalCalificaciones++;
         return true;
