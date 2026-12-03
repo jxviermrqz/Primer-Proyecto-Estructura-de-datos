@@ -1,6 +1,7 @@
 #pragma once
 #include <cctype>
 #include <cstring>
+#include <fstream>
 
 namespace Validaciones {
 
@@ -210,7 +211,7 @@ private:
     char nombre[60];
     double tarifaBase;
     int paquetesRecibidos;
-    bool activa;
+    bool activo;
 
 public:
     Zona() {
@@ -218,7 +219,7 @@ public:
         nombre[0] = '\0';
         tarifaBase = 0.0;
         paquetesRecibidos = 0;
-        activa = true;
+        activo = true;
     }
 
     bool setId(int _id) {
@@ -239,14 +240,14 @@ public:
         return true;
     }
 
-    void setActiva(bool _activa) { activa = _activa; }
+    void setActivo(bool _activo) { activo = _activo; }
     void registrarRecepcion() { paquetesRecibidos++; }
 
     int getId() const { return id; }
     const char* getNombre() const { return nombre; }
     double getTarifaBase() const { return tarifaBase; }
     int getPaquetesRecibidos() const { return paquetesRecibidos; }
-    bool estaActiva() const { return activa; }
+    bool estaActivo() const { return activo; }
 };
 
 class CategoriaPaquete {
@@ -254,14 +255,14 @@ private:
     int id;
     char descripcion[60];
     double recargoAdicional;
-    bool activa;
+    bool activo;
 
 public:
     CategoriaPaquete() {
         id = 0;
         descripcion[0] = '\0';
         recargoAdicional = 0.0;
-        activa = true;
+        activo = true;
     }
 
     bool setId(int _id) {
@@ -282,14 +283,79 @@ public:
         return true;
     }
 
-    void setActiva(bool _activa) { activa = _activa; }
+    void setActivo(bool _activo) { activo = _activo; }
 
     int getId() const { return id; }
     const char* getDescripcion() const { return descripcion; }
     double getRecargoAdicional() const { return recargoAdicional; }
-    bool estaActiva() const { return activa; }
+    bool estaActivo() const { return activo; }
 };
 
-int main(){
-	return 0;
+// --- Operaciones de acceso directo en archivos binarios (.dat) ---
+
+template <typename T>
+bool agregarRegistroBinario(const char* ruta, const T& registro) {
+    std::ofstream archivo(ruta, std::ios::binary | std::ios::app);
+    if (!archivo.is_open()) return false;
+
+    archivo.write(reinterpret_cast<const char*>(&registro), sizeof(T));
+    return archivo.good();
+}
+
+template <typename T>
+int buscarIndiceActivoPorId(const char* ruta, int idBuscado) {
+    std::ifstream archivo(ruta, std::ios::binary);
+    if (!archivo.is_open()) return -1;
+
+    T registro;
+    int indice = 0;
+
+    while (archivo.read(reinterpret_cast<char*>(&registro), sizeof(T))) {
+        if (registro.estaActivo() && registro.getId() == idBuscado) {
+            return indice;
+        }
+        ++indice;
+    }
+    return -1;
+}
+
+template <typename T>
+bool leerRegistroEnIndice(const char* ruta, int indice, T& destino) {
+    if (indice < 0) return false;
+
+    std::ifstream archivo(ruta, std::ios::binary);
+    if (!archivo.is_open()) return false;
+
+    archivo.seekg(static_cast<std::streamoff>(indice) * sizeof(T), std::ios::beg);
+    return static_cast<bool>(archivo.read(reinterpret_cast<char*>(&destino), sizeof(T)));
+}
+
+template <typename T>
+bool sobrescribirEnIndice(const char* ruta, int indice, const T& registroActualizado) {
+    if (indice < 0) return false;
+
+    std::fstream archivo(ruta, std::ios::binary | std::ios::in | std::ios::out);
+    if (!archivo.is_open()) return false;
+
+    std::streamoff pos = static_cast<std::streamoff>(indice) * sizeof(T);
+    archivo.seekp(pos, std::ios::beg);
+    archivo.write(reinterpret_cast<const char*>(&registroActualizado), sizeof(T));
+    return archivo.good();
+}
+
+template <typename T>
+bool darBajaLogicaPorId(const char* ruta, int idBuscado) {
+    int indice = buscarIndiceActivoPorId<T>(ruta, idBuscado);
+    if (indice < 0) return false;
+
+    T registro;
+    if (!leerRegistroEnIndice(ruta, indice, registro)) return false;
+
+    // Verificacion extra: confirmar que el ID leido coincide con el solicitado
+    if (registro.getId() != idBuscado || !registro.estaActivo()) {
+        return false;
+    }
+
+    registro.setActivo(false);
+    return sobrescribirEnIndice(ruta, indice, registro);
 }
